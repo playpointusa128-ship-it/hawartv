@@ -28,7 +28,7 @@ header small{display:block;letter-spacing:3px;color:var(--mut);font-size:10px;ma
 .pname{position:absolute;top:8px;right:12px;font-size:12px;font-weight:600;text-shadow:0 1px 4px #000}
 .spin{position:absolute;inset:0;margin:auto;width:34px;height:34px;border:4px solid rgba(255,255,255,.25);border-top-color:#fff;border-radius:50%;animation:sp 1s linear infinite;display:none}
 @keyframes sp{to{transform:rotate(360deg)}}
-.msg{position:absolute;inset:0;display:none;align-items:center;justify-content:center;text-align:center;padding:16px;color:#ccd;font-size:12px;background:rgba(0,0,0,.7)}
+.msg{white-space:pre-line;position:absolute;inset:0;display:none;align-items:center;justify-content:center;text-align:center;padding:16px;color:#ccd;font-size:12px;background:rgba(0,0,0,.7)}
 .ctl{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;gap:10px;padding:26px 12px 10px;background:linear-gradient(transparent,rgba(0,0,0,.85))}
 .ctl .sp{flex:1}
 .ib{width:42px;height:42px;display:flex;align-items:center;justify-content:center;padding:0;border:1px solid rgba(255,255,255,.18);border-radius:50%;background:rgba(255,255,255,.12);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);color:#fff;cursor:pointer;transition:transform .12s,background .12s}
@@ -157,8 +157,6 @@ details .in{padding:0 10px 10px}
 <div class="toast" id="toast"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 <script>
 /* =====================  SETTINGS  ===================== */
 // Firebase Realtime Database config. Paste YOUR values here so every change reaches everyone instantly
@@ -205,7 +203,8 @@ function normCfg(c){return {...DEF_CONFIG,...(c||{})}}
 
 /* ---------- storage ---------- */
 const DB_REST=(FIREBASE_CONFIG.databaseURL||"").replace(/\/+$/,"")+"/"+DB_ROOT+".json";
-let loaded=false,lastErr="",restTimer=null,sdkOk=false;
+const POLL_MS=180000;          // viewers refresh data every 3 min (and right when they tap play)
+let loaded=false,lastErr="",restTimer=null,sdkOk=false,lastFetch=0;
 function applyRemote(v,fromServer){
   const sig=JSON.stringify(v||null);if(fromServer&&loaded&&sig===applyRemote._s){lastErr="";return}applyRemote._s=sig;
   if(v){state.config=normCfg(v.config);state.channels=normalize(v.channels);}
@@ -216,29 +215,21 @@ function applyRemote(v,fromServer){
 function restGet(){
   return fetch(DB_REST,{cache:"no-store"}).then(r=>r.text().then(t=>{
     if(!r.ok)throw new Error(r.status===401||r.status===403?"PERMISSION_DENIED":"HTTP "+r.status+" "+t.slice(0,80));
+    lastFetch=Date.now();
     return t?JSON.parse(t):null;
   }));
 }
-function startRest(){
-  if(restTimer)return;
-  const tick=()=>{if(sdkOk)return;restGet().then(v=>applyRemote(v,true)).catch(e=>{lastErr=e.message;if(!loaded)toast("Firebase: "+explain(e.message))})};
-  tick();restTimer=setInterval(tick,6000);
-}
 function explain(m){return /permission/i.test(m)?"Rules ڕێگە نادات — لە Firebase Console > Realtime Database > Rules بیکە .read و .write بە true":(/Failed to fetch|NetworkError|Load failed/i.test(m)?"پەیوەندی بە سێرڤەری Firebase نەکرا (ئینتەرنێت/دۆمەین بپشکنە)":m)}
+function refresh(){return restGet().then(v=>applyRemote(v,true)).catch(e=>{lastErr=e.message;if(!loaded)toast("Firebase: "+explain(e.message))})}
 function initStore(){
-  useFirebase=!!(FIREBASE_CONFIG.databaseURL&&typeof firebase!=="undefined");
+  useFirebase=!!FIREBASE_CONFIG.databaseURL;
   // show last known data immediately (so the screen is never empty)
   try{const c=JSON.parse(localStorage.getItem("alwan_cache")||"null");if(c)applyRemote(c,false)}catch(e){}
   if(useFirebase){
-    setTimeout(()=>{if(!loaded)startRest()},5000);   // SDK silent for 5s -> use plain HTTPS
-    try{
-      firebase.initializeApp(FIREBASE_CONFIG);
-      db=firebase.database().ref(DB_ROOT);
-      db.on("value",snap=>{sdkOk=true;applyRemote(snap.val(),true)},err=>{
-        console.error(err);lastErr=err.message||String(err);sdkOk=false;startRest();
-      });
-      return;
-    }catch(e){console.error(e);lastErr=e.message;startRest();return;}
+    refresh();
+    restTimer=setInterval(()=>{if(!document.hidden)refresh()},POLL_MS);
+    document.addEventListener("visibilitychange",()=>{if(!document.hidden&&Date.now()-lastFetch>60000)refresh()});
+    return;
   }
   loadLocal();
 }
@@ -254,17 +245,9 @@ function restPut(data){
 function saveAll(channels,config){
   if(useFirebase){
     const data={config,channels};
-    const viaSdk=new Promise((res,rej)=>{
-      if(!db||!sdkOk)return rej(new Error("sdk-offline"));
-      const t=setTimeout(()=>rej(new Error("sdk-timeout")),7000);
-      db.set(data).then(()=>{clearTimeout(t);res()},e=>{clearTimeout(t);rej(e)});
-    });
-    return viaSdk.catch(e=>{
-      if(/permission/i.test(e.code||e.message))throw new Error(explain("PERMISSION_DENIED"));
-      return restPut(data).catch(e2=>{throw new Error(explain(e2.message))});   // fallback: plain HTTPS
-    }).then(()=>{
+    return restPut(data).catch(e=>{throw new Error(explain(e.message))}).then(()=>{
       try{localStorage.setItem("alwan_cache",JSON.stringify(data))}catch(e){}
-      state={config:normCfg(config),channels:normalize(channels)};loaded=true;onData();
+      state={config:normCfg(config),channels:normalize(channels)};loaded=true;lastFetch=Date.now();applyRemote._s=JSON.stringify(data);onData();
     });
   }
   localStorage.setItem("alwan_data",JSON.stringify({config,channels}));
@@ -340,6 +323,19 @@ function safePlay(v){
   });
 }
 const IS_APP=/androidplatform\.net$/.test(location.hostname)||location.protocol==="file:"||/; wv\)/.test(navigator.userAgent)||/Version\/[\d.]+ Chrome\/[\d.]+ Mobile/.test(navigator.userAgent)&&/Android/.test(navigator.userAgent)&&/wv/.test(navigator.userAgent);
+function reasonOf(d){
+  if(!d)return "";
+  const c=d.response&&d.response.code, det=d.details||"";
+  let r="";
+  if(/manifest|level/i.test(det)){
+    if(c===401||c===403)r="سێرڤەر ڕێگە نادات ("+c+") — لینک بەسەرچووە یان Referer/IP قەدەغەیە";
+    else if(c===404)r="لینکەکە نەماوە (404)";
+    else if(!c)r="پەیوەندی نەکرا (کۆد 0) — زۆرجار CORS ـە یان لینکەکە کار ناکات";
+    else r="هەڵەی سێرڤەر ("+c+")";
+  }else if(/frag/i.test(det)){r=(c===403||c===401)?"بەشەکانی ڤیدیۆ ڕێگە پێ نەدراوە ("+c+")":(!c?"بەشەکانی ڤیدیۆ نایەن (CORS یان هێڵ)":"بەشەکانی ڤیدیۆ هەڵەن ("+c+")")}
+  else if(/media|buffer/i.test(det))r="فۆرماتی ڤیدیۆ/دەنگ پشتگیری نەکراوە";
+  return r+(det?"\n["+det+(c!==undefined?" "+c:"")+"]":"");
+}
 function attach(video,url,st,manual){
   const px=IS_APP?"":(state.config.proxy||"").trim();   // proxy: browser only, never inside the app
   if(px&&url)url=px+encodeURIComponent(url);
@@ -353,17 +349,22 @@ function attach(video,url,st,manual){
   if(isHls&&window.Hls&&Hls.isSupported()){
     h=new Hls({autoStartLoad:!manual,enableWorker:true,lowLatencyMode:false,capLevelToPlayerSize:true,startFragPrefetch:true,
       maxBufferLength:30,maxMaxBufferLength:60,backBufferLength:30,liveSyncDurationCount:3,liveMaxLatencyDurationCount:10,
-      manifestLoadingTimeOut:25000,levelLoadingTimeOut:25000,fragLoadingTimeOut:45000,manifestLoadingMaxRetry:4,levelLoadingMaxRetry:4,fragLoadingMaxRetry:6});
+      manifestLoadingTimeOut:12000,levelLoadingTimeOut:12000,fragLoadingTimeOut:30000,manifestLoadingMaxRetry:1,levelLoadingMaxRetry:2,fragLoadingMaxRetry:4});
     h.loadSource(url);h.attachMedia(video);
     h.on(Hls.Events.MANIFEST_PARSED,()=>{if(started)safePlay(video)});
     let tries=0;
     h.on(Hls.Events.ERROR,(e,d)=>{
+      video._why=reasonOf(d);
       if(!d.fatal)return;
-      if(d.type===Hls.ErrorTypes.NETWORK_ERROR&&tries++<4){if(started)st("retry");setTimeout(()=>{try{h.startLoad()}catch(x){}},2000)}
-      else if(d.type===Hls.ErrorTypes.MEDIA_ERROR&&tries++<4){try{h.recoverMediaError()}catch(x){}}
+      const code=d.response&&d.response.code;
+      if(/manifestLoadError|levelLoadError/.test(d.details||"")&&(code===401||code===403||code===404)){
+        try{h.destroy()}catch(x){}st("error");return;   // server clearly refuses: no point retrying
+      }
+      if(d.type===Hls.ErrorTypes.NETWORK_ERROR&&tries++<2){if(started)st("retry");setTimeout(()=>{try{h.startLoad()}catch(x){}},2000)}
+      else if(d.type===Hls.ErrorTypes.MEDIA_ERROR&&tries++<3){try{h.recoverMediaError()}catch(x){}}
       else{
         try{h.destroy()}catch(x){}
-        video._go=()=>{started=true;st("loading");native();setTimeout(()=>{if(video.readyState<2)st("error")},6000)};
+        video._go=()=>{started=true;st("loading");native();setTimeout(()=>{if(video.readyState<2)st("error")},4000)};
         if(started)video._go();
       }
     });
@@ -374,25 +375,39 @@ function attach(video,url,st,manual){
 }
 let watch=null;
 let userStarted=false;
+function preconnect(url){try{const o=new URL(url).origin;if(preconnect._o===o)return;preconnect._o=o;let l=document.getElementById("pc");if(!l){l=document.createElement("link");l.id="pc";l.rel="preconnect";l.crossOrigin="anonymous";document.head.appendChild(l)}l.href=o}catch(e){}}
+function playCb(s){
+  if(s==="none")showMsg("ئەم سێرڤەرە لینکی نییە — سێرڤەرێکی تر هەڵبژێرە");
+  else if(s==="loading"||s==="retry"){showMsg("");spin(true)}
+  else if(s==="error")showMsg("نەتوانرا ستریم بکرێتەوە — سێرڤەرێکی تر تاقی بکەوە"+(vid._why?"\n"+vid._why:"")+"\n(proxy: "+((!IS_APP&&(state.config.proxy||"").trim())?"بەلێ":"نەخێر")+" · "+(IS_APP?"ئەپ":"براوزەر")+")");
+}
 function play(keepGoing){
   const url=currentUrl();lastUrl=url;killHls();showMsg("");vid.pause();clearTimeout(watch);spin(false);
+  vid._why="";vid._go=null;vid.removeAttribute("src");
   userStarted=!!keepGoing&&!!url;
-  const box=$("#player");
-  box.classList.toggle("idle",!userStarted&&!!url);
-  hls=attach(vid,url,s=>{
-    if(s==="none")showMsg("ئەم سێرڤەرە لینکی نییە — سێرڤەرێکی تر هەڵبژێرە");
-    else if(s==="loading"||s==="retry"){showMsg("");spin(true)}
-    else if(s==="error")showMsg("نەتوانرا ستریم بکرێتەوە — سێرڤەرێکی تر تاقی بکەوە");
-  },!userStarted);
-  if(userStarted)armWatch();
+  $("#player").classList.toggle("idle",!userStarted&&!!url);
+  if(userStarted){hls=attach(vid,url,playCb,false);armWatch();return}
+  if(!url){playCb("none");return}
+  // idle: send NO request to the stream server until the user taps play (only warm up the connection)
+  preconnect(url);
+  vid._go=()=>{hls=attach(vid,url,playCb,false)};
 }
 function armWatch(){clearTimeout(watch);watch=setTimeout(()=>{if(vid.readyState<3&&!vid.currentTime)showMsg("ستریمەکە وەڵام نادات. دڵنیابە لینکەکە ڕاستە، بە https دەست پێدەکات و سێرڤەرەکە CORS ڕێگە دەدات")},50000)}
 function startPlay(){
   if(!currentUrl())return;
-  userStarted=true;$("#player").classList.remove("idle");
-  vid.muted=false;vid.volume=1;
-  if(vid._go)vid._go();else play(true);
-  armWatch();
+  const run=()=>{
+    if(!currentUrl())return;
+    userStarted=true;$("#player").classList.remove("idle");
+    vid.muted=false;vid.volume=1;
+    const g=vid._go;vid._go=null;
+    if(g)g();else play(true);
+    armWatch();
+  };
+  if(!useFirebase||Date.now()-lastFetch<20000){run();return}
+  const b=$("#bigPlay");b.style.opacity=".55";b.style.pointerEvents="none";
+  let done=false;const go=()=>{if(done)return;done=true;b.style.opacity="";b.style.pointerEvents="";run()};
+  setTimeout(go,2500);                                  // never wait more than 2.5s
+  restGet().then(v=>applyRemote(v,true)).catch(()=>{}).then(go);   // newest link right before playing
 }
 $("#bigPlay").addEventListener("click",e=>{e.stopPropagation();startPlay()});
 vid.addEventListener("playing",()=>{clearTimeout(watch);spin(false);showMsg("");syncBtns()});
@@ -495,7 +510,7 @@ function renderAdmin(){
   const openIds=[...document.querySelectorAll("#admin details[open]")].map(d=>d.dataset.id);
   const st=$("#admin").scrollTop;
   const ids=Object.keys(draft).sort((a,b)=>(draft[a].order||0)-(draft[b].order||0));
-  let h='<h2>Admin Panel</h2><div style="color:#8a94ad;font-size:12px">'+(useFirebase?(sdkOk?'🟢 Firebase — هەر گۆڕانکارییەک یەکسەر بۆ هەموو کەس دەگۆڕێت':'🟡 Firebase (HTTPS) — پاشەکەوت دەچێتە سەر Firebase'):'🔴 Firebase ڕێک نەخراوە — تەنها لەسەر ئەم ئامێرە دەمێنێتەوە')+'</div>';
+  let h='<h2>Admin Panel</h2><div style="color:#8a94ad;font-size:12px">'+(useFirebase?'🟢 Firebase — پاشەکەوت بۆ هەموو کەس؛ بینەران لە ماوەی ٣ خولەک یان کاتی Play دەیبینن':'🔴 Firebase ڕێک نەخراوە — تەنها لەسەر ئەم ئامێرە دەمێنێتەوە')+'</div>';
   h+='<h3>ڕێکخستنی گشتی</h3><div class="box">';
   CFG_FIELDS.forEach(f=>{h+='<label>'+f[1]+'</label><input data-c="'+f[0]+'" value="'+esc(draftCfg[f[0]])+'">'});
   h+='<div class="g2"><div><label>ڕەنگی سەرەکی</label><input type="color" data-c="accent" value="'+esc(draftCfg.accent||"#a259d9")+'"></div><div><label>تەختەی خوارەوە</label><label style="display:flex;gap:6px;align-items:center;font-size:13px;color:#fff;margin-top:8px"><input type="checkbox" data-c="showBar" '+(draftCfg.showBar?"checked":"")+'> پیشان بدە</label></div></div></div>';
