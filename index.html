@@ -416,20 +416,32 @@ function playCb(s){
   else if(s==="loading"||s==="retry"){showMsg("");spin(true)}
   else if(s==="error")showMsg("نەتوانرا ستریم بکرێتەوە — سێرڤەرێکی تر تاقی بکەوە"+(vid._why?"\n"+vid._why:"")+"\n(proxy: "+((!IS_APP&&(state.config.proxy||"").trim())?"بەلێ":"نەخێر")+" · "+(IS_APP?"ئەپ":"براوزەر")+")");
 }
-function stopIdle(){clearInterval(idleTimer);if(!userStarted&&hls){try{hls.stopLoad()}catch(e){}try{vid.pause()}catch(e){}vid._stopped=true}}
-function play(keepGoing){
-  clearInterval(idleTimer);
+let guardT=null,kicks=0;
+// stuck guard: no picture 9s after (re)start -> throw the connection away and start fresh (max 2 times)
+function guard(){
+  clearTimeout(guardT);
+  guardT=setTimeout(()=>{
+    if(vid.readyState>=3&&!vid.paused){kicks=0;return}
+    if(kicks<2&&currentUrl()){kicks++;dbg("گیرا — دووبارە هەوڵ #"+kicks,true);play(userStarted,true)}
+  },9000);
+}
+function teardown(){clearTimeout(guardT);clearTimeout(idleTimer);try{if(hls)hls.destroy()}catch(e){}hls=null;try{vid.pause();vid.removeAttribute("src");vid.load()}catch(e){}}
+window.addEventListener("pagehide",teardown);   // refresh/close: cut the connections at once
+function stopIdle(){clearTimeout(guardT);clearInterval(idleTimer);if(!userStarted&&hls){try{hls.stopLoad()}catch(e){}try{vid.pause()}catch(e){}vid._stopped=true}}
+function play(keepGoing,isKick){
+  clearInterval(idleTimer);if(!isKick)kicks=0;
   const url=currentUrl();lastUrl=url;killHls();showMsg("");vid.pause();clearTimeout(watch);spin(false);
   vid._why="";vid._go=null;vid._stopped=false;vid._idle=false;vid.removeAttribute("src");
   userStarted=!!keepGoing&&!!url;
   $("#player").classList.toggle("idle",!userStarted&&!!url);
-  if(userStarted){vid.muted=false;hls=attach(vid,url,playCb,false);armWatch();return}
+  if(userStarted){vid.muted=false;hls=attach(vid,url,playCb,false);armWatch();guard();return}
   if(!url){playCb("none");return}
   // idle: the stream is already playing in the background, MUTED and hidden. Tap = just show + unmute.
   preconnect(url);
   vid._idle=true;vid.muted=true;
   hls=attach(vid,url,playCb,false);
   idleTimer=setTimeout(stopIdle,300000);   // nobody tapped for 5 min: stop downloading
+  guard();
 }
 document.addEventListener("visibilitychange",()=>{
   if(document.hidden){if(!userStarted)stopIdle()}
@@ -444,12 +456,12 @@ function startPlay(){
   $("#player").classList.remove("idle");
   vid.muted=false;vid.volume=1;
   if(vid.paused)safePlay(vid);
-  if(vid.readyState<3)spin(true);      // only if data has not arrived yet
+  if(vid.readyState<3){spin(true);guard()}      // only if data has not arrived yet
   armWatch();
   if(useFirebase&&Date.now()-lastFetch>20000)restGet().then(v=>applyRemote(v,true)).catch(()=>{});
 }
 $("#bigPlay").addEventListener("click",e=>{e.stopPropagation();startPlay()});
-vid.addEventListener("playing",()=>{clearTimeout(watch);spin(false);showMsg("");syncBtns()});
+vid.addEventListener("playing",()=>{clearTimeout(watch);clearTimeout(guardT);kicks=0;spin(false);showMsg("");syncBtns()});
 vid.addEventListener("waiting",()=>{if(currentUrl())spin(true)});
 vid.addEventListener("canplay",()=>spin(false));
 vid.addEventListener("pause",syncBtns);vid.addEventListener("play",syncBtns);vid.addEventListener("volumechange",syncBtns);
