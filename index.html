@@ -133,7 +133,7 @@ details .in{padding:0 10px 10px}
     <div class="ctl">
       <button class="ib" id="bPlay" aria-label="Play/Pause"><svg viewBox="0 0 24 24"><rect x="5.5" y="4" width="4.5" height="16" rx="1.4"/><rect x="14" y="4" width="4.5" height="16" rx="1.4"/></svg></button>
       <div class="sp"></div>
-      <button class="live" id="bLive">GO LIVE</button>
+      <button class="live" id="bLive">ڕاستەوخۆ</button>
       <button class="ib" id="bFs" aria-label="Fullscreen"><svg viewBox="0 0 24 24" style="fill:none;stroke:#fff;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
     </div>
   </div>
@@ -313,6 +313,7 @@ function showMsg(t){const m=$("#msg");if(t){m.textContent=t;m.style.display="fle
 function spin(on){$("#spin").style.display=on?"block":"none"}
 function unmuteAll(){vid.muted=false;vid.volume=1}
 function safePlay(v){
+  if(v._idle){v.muted=true;const q=v.play();if(q&&q.catch)q.catch(()=>{});return}
   v.muted=false;v.volume=1;
   const p=v.play();
   if(p&&p.catch)p.catch(()=>{
@@ -347,8 +348,8 @@ function attach(video,url,st,manual){
   const isHls=/\.m3u8(\?|$)/i.test(url)||!/\.(mp4|webm|ogg)(\?|$)/i.test(url);
   const native=()=>{try{video.src=url;safePlay(video)}catch(e){st("error")}};
   if(isHls&&window.Hls&&Hls.isSupported()){
-    h=new Hls({autoStartLoad:!manual,enableWorker:true,lowLatencyMode:false,capLevelToPlayerSize:true,startFragPrefetch:true,
-      maxBufferLength:30,maxMaxBufferLength:60,backBufferLength:30,liveSyncDurationCount:3,liveMaxLatencyDurationCount:10,
+    h=new Hls({autoStartLoad:true,enableWorker:true,lowLatencyMode:false,capLevelToPlayerSize:true,startFragPrefetch:true,
+      maxBufferLength:manual?8:20,maxMaxBufferLength:40,backBufferLength:20,testBandwidth:false,abrEwmaDefaultEstimate:2500000,startLevel:0,liveSyncDurationCount:3,liveMaxLatencyDurationCount:10,
       manifestLoadingTimeOut:12000,levelLoadingTimeOut:12000,fragLoadingTimeOut:30000,manifestLoadingMaxRetry:1,levelLoadingMaxRetry:2,fragLoadingMaxRetry:4});
     h.loadSource(url);h.attachMedia(video);
     h.on(Hls.Events.MANIFEST_PARSED,()=>{if(started)safePlay(video)});
@@ -356,6 +357,7 @@ function attach(video,url,st,manual){
     h.on(Hls.Events.ERROR,(e,d)=>{
       video._why=reasonOf(d);
       if(!d.fatal)return;
+      if(!started){try{h.destroy()}catch(x){}video._go=null;return}   // failed while idle: tap will do a fresh full start
       const code=d.response&&d.response.code;
       if(/manifestLoadError|levelLoadError/.test(d.details||"")&&(code===401||code===403||code===404)){
         try{h.destroy()}catch(x){}st("error");return;   // server clearly refuses: no point retrying
@@ -368,46 +370,59 @@ function attach(video,url,st,manual){
         if(started)video._go();
       }
     });
-    video._go=()=>{started=true;st("loading");try{h.startLoad(-1)}catch(x){}safePlay(video)};
+    video._go=()=>{
+      started=true;st("loading");
+      try{
+        h.config.maxBufferLength=20;
+        const lp=h.liveSyncPosition;
+        if(isFinite(lp)&&video.currentTime<lp-12)video.currentTime=lp;   // buffer too old -> jump to live
+        if(video._stopped){video._stopped=false;h.startLoad(-1)}
+      }catch(x){}
+      safePlay(video);
+    };
   }else if(manual){video._go=()=>{started=true;st("loading");native()}}
   else native();
   return h;
 }
 let watch=null;
-let userStarted=false;
+let userStarted=false,idleTimer=null;
 function preconnect(url){try{const o=new URL(url).origin;if(preconnect._o===o)return;preconnect._o=o;let l=document.getElementById("pc");if(!l){l=document.createElement("link");l.id="pc";l.rel="preconnect";l.crossOrigin="anonymous";document.head.appendChild(l)}l.href=o}catch(e){}}
 function playCb(s){
   if(s==="none")showMsg("ئەم سێرڤەرە لینکی نییە — سێرڤەرێکی تر هەڵبژێرە");
   else if(s==="loading"||s==="retry"){showMsg("");spin(true)}
   else if(s==="error")showMsg("نەتوانرا ستریم بکرێتەوە — سێرڤەرێکی تر تاقی بکەوە"+(vid._why?"\n"+vid._why:"")+"\n(proxy: "+((!IS_APP&&(state.config.proxy||"").trim())?"بەلێ":"نەخێر")+" · "+(IS_APP?"ئەپ":"براوزەر")+")");
 }
+function stopIdle(){clearInterval(idleTimer);if(!userStarted&&hls){try{hls.stopLoad()}catch(e){}try{vid.pause()}catch(e){}vid._stopped=true}}
 function play(keepGoing){
+  clearInterval(idleTimer);
   const url=currentUrl();lastUrl=url;killHls();showMsg("");vid.pause();clearTimeout(watch);spin(false);
-  vid._why="";vid._go=null;vid.removeAttribute("src");
+  vid._why="";vid._go=null;vid._stopped=false;vid._idle=false;vid.removeAttribute("src");
   userStarted=!!keepGoing&&!!url;
   $("#player").classList.toggle("idle",!userStarted&&!!url);
-  if(userStarted){hls=attach(vid,url,playCb,false);armWatch();return}
+  if(userStarted){vid.muted=false;hls=attach(vid,url,playCb,false);armWatch();return}
   if(!url){playCb("none");return}
-  // idle: send NO request to the stream server until the user taps play (only warm up the connection)
+  // idle: the stream is already playing in the background, MUTED and hidden. Tap = just show + unmute.
   preconnect(url);
-  vid._go=()=>{hls=attach(vid,url,playCb,false)};
+  vid._idle=true;vid.muted=true;
+  hls=attach(vid,url,playCb,false);
+  idleTimer=setTimeout(stopIdle,300000);   // nobody tapped for 5 min: stop downloading
 }
+document.addEventListener("visibilitychange",()=>{
+  if(document.hidden){if(!userStarted)stopIdle()}
+  else if(!userStarted&&vid._stopped&&currentUrl())play();   // came back: restart hidden at the live edge
+});
 function armWatch(){clearTimeout(watch);watch=setTimeout(()=>{if(vid.readyState<3&&!vid.currentTime)showMsg("ستریمەکە وەڵام نادات. دڵنیابە لینکەکە ڕاستە، بە https دەست پێدەکات و سێرڤەرەکە CORS ڕێگە دەدات")},50000)}
 function startPlay(){
   if(!currentUrl())return;
-  const run=()=>{
-    if(!currentUrl())return;
-    userStarted=true;$("#player").classList.remove("idle");
-    vid.muted=false;vid.volume=1;
-    const g=vid._go;vid._go=null;
-    if(g)g();else play(true);
-    armWatch();
-  };
-  if(!useFirebase||Date.now()-lastFetch<20000){run();return}
-  const b=$("#bigPlay");b.style.opacity=".55";b.style.pointerEvents="none";
-  let done=false;const go=()=>{if(done)return;done=true;b.style.opacity="";b.style.pointerEvents="";run()};
-  setTimeout(go,2500);                                  // never wait more than 2.5s
-  restGet().then(v=>applyRemote(v,true)).catch(()=>{}).then(go);   // newest link right before playing
+  clearTimeout(idleTimer);
+  if(vid._stopped||!hls){userStarted=true;$("#player").classList.remove("idle");spin(true);play(true);armWatch();return}
+  userStarted=true;vid._idle=false;
+  $("#player").classList.remove("idle");
+  vid.muted=false;vid.volume=1;
+  if(vid.paused)safePlay(vid);
+  if(vid.readyState<3)spin(true);      // only if data has not arrived yet
+  armWatch();
+  if(useFirebase&&Date.now()-lastFetch>20000)restGet().then(v=>applyRemote(v,true)).catch(()=>{});
 }
 $("#bigPlay").addEventListener("click",e=>{e.stopPropagation();startPlay()});
 vid.addEventListener("playing",()=>{clearTimeout(watch);spin(false);showMsg("");syncBtns()});
