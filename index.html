@@ -88,6 +88,9 @@ header small{display:block;letter-spacing:3px;color:var(--mut);font-size:10px;ma
 .cell select{position:absolute;top:4px;left:4px;max-width:70%;background:rgba(0,0,0,.7);color:#fff;border:1px solid #444;border-radius:6px;padding:3px;font-size:11px}
 .cell .fs,.cell .mu{position:absolute;bottom:4px;background:rgba(0,0,0,.6);border:0;color:#fff;border-radius:6px;font-size:15px;padding:3px 7px}
 .cell .fs{right:4px}.cell .mu{left:4px}
+.dbg{display:none;position:absolute;left:10px;right:10px;bottom:64px;z-index:4;text-align:center;direction:ltr;font:11px/1.5 ui-monospace,Menlo,monospace;color:#9aa6c4;white-space:pre-line;pointer-events:none}
+.dbg.show{display:block}
+html.embed .dbg{bottom:70px}
 /* embed mode: player only */
 html.embed header,html.embed .servers,html.embed .info,html.embed .sec,html.embed #list,html.embed .bar,html.embed .badge,html.embed .pname,html.embed #multi{display:none!important}
 html.embed,html.embed body{height:100%;overflow:hidden}
@@ -129,6 +132,7 @@ details .in{padding:0 10px 10px}
     <div class="pname" id="pname">—</div>
     <button class="bigplay" id="bigPlay" aria-label="Play"><svg viewBox="0 0 24 24"><path d="M6 3.5v17a1 1 0 0 0 1.5.86l14-8.5a1 1 0 0 0 0-1.72l-14-8.5A1 1 0 0 0 6 3.5z"/></svg></button>
     <div class="spin" id="spin"></div>
+    <div class="dbg" id="dbg"></div>
     <div class="msg" id="msg"></div>
     <div class="ctl">
       <button class="ib" id="bPlay" aria-label="Play/Pause"><svg viewBox="0 0 24 24"><rect x="5.5" y="4" width="4.5" height="16" rx="1.4"/><rect x="14" y="4" width="4.5" height="16" rx="1.4"/></svg></button>
@@ -310,7 +314,18 @@ function updateNames(){const c=curChan();const n=c?c.name:"—";$("#pname").text
 const vid=$("#vid");
 function killHls(){if(hls){try{hls.destroy()}catch(e){}hls=null}}
 function showMsg(t){const m=$("#msg");if(t){m.textContent=t;m.style.display="flex";spin(false)}else m.style.display="none"}
-function spin(on){$("#spin").style.display=on?"block":"none"}
+let dbgT=null;
+function spin(on){
+  $("#spin").style.display=on?"block":"none";
+  clearTimeout(dbgT);const d=$("#dbg");
+  if(on&&!$("#player").classList.contains("idle"))dbgT=setTimeout(()=>d.classList.add("show"),3000);else d.classList.remove("show");
+}
+let dbgLines=[],dbgT0=0;
+function dbg(t,bad){
+  const sec=((Date.now()-dbgT0)/1000).toFixed(1);
+  dbgLines.push((bad?"✗ ":"✓ ")+sec+"s  "+t);if(dbgLines.length>5)dbgLines.shift();
+  $("#dbg").textContent=dbgLines.join("\n");
+}
 function unmuteAll(){vid.muted=false;vid.volume=1}
 function safePlay(v){
   if(v._idle){v.muted=true;const q=v.play();if(q&&q.catch)q.catch(()=>{});return}
@@ -351,11 +366,20 @@ function attach(video,url,st,manual){
     h=new Hls({autoStartLoad:true,enableWorker:true,lowLatencyMode:false,capLevelToPlayerSize:true,startFragPrefetch:true,
       maxBufferLength:manual?8:20,maxMaxBufferLength:40,backBufferLength:20,testBandwidth:false,abrEwmaDefaultEstimate:2500000,startLevel:0,liveSyncDurationCount:3,liveMaxLatencyDurationCount:10,
       manifestLoadingTimeOut:12000,levelLoadingTimeOut:12000,fragLoadingTimeOut:30000,manifestLoadingMaxRetry:1,levelLoadingMaxRetry:2,fragLoadingMaxRetry:4});
+    dbgT0=Date.now();dbgLines=[];dbg("هەوڵی کردنەوەی لیست"+(px?" (proxy)":""));
+    try{
+      const E=Hls.Events,on=(ev,fn)=>{if(ev)h.on(ev,fn)};
+      on(E.MANIFEST_LOADED,(e,d)=>dbg("لیست هات · "+((d.levels||[]).length)+" کوالیتی"));
+      on(E.LEVEL_LOADED,(e,d)=>dbg("لیستی کوالیتی هات · بەش "+(d.details&&d.details.targetduration)+"s"));
+      on(E.FRAG_LOADING,(e,d)=>dbg("داگرتنی بەش #"+(d.frag&&d.frag.sn)+" ..."));
+      on(E.FRAG_LOADED,(e,d)=>{try{const t=d.frag.stats;dbg("بەش داگیرا · "+((t.loading.end-t.loading.start)/1000).toFixed(1)+"s · "+(t.total/1048576).toFixed(2)+"MB")}catch(x){dbg("بەش داگیرا")}});
+      on(E.FRAG_BUFFERED,()=>dbg("بەش خرایە بەفەر — دەبێت پەخش بکرێت"));
+    }catch(x){}
     h.loadSource(url);h.attachMedia(video);
     h.on(Hls.Events.MANIFEST_PARSED,()=>{if(started)safePlay(video)});
     let tries=0;
     h.on(Hls.Events.ERROR,(e,d)=>{
-      video._why=reasonOf(d);
+      video._why=reasonOf(d);dbg((d.details||"error")+(d.response?" "+d.response.code:"")+(d.fatal?" (کۆتایی)":""),true);
       if(!d.fatal)return;
       if(!started){try{h.destroy()}catch(x){}video._go=null;return}   // failed while idle: tap will do a fresh full start
       const code=d.response&&d.response.code;
