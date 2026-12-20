@@ -88,6 +88,11 @@ header small{display:block;letter-spacing:3px;color:var(--mut);font-size:10px;ma
 .cell select{position:absolute;top:4px;left:4px;max-width:70%;background:rgba(0,0,0,.7);color:#fff;border:1px solid #444;border-radius:6px;padding:3px;font-size:11px}
 .cell .fs,.cell .mu{position:absolute;bottom:4px;background:rgba(0,0,0,.6);border:0;color:#fff;border-radius:6px;font-size:15px;padding:3px 7px}
 .cell .fs{right:4px}.cell .mu{left:4px}
+.opening{display:none;position:absolute;left:0;right:0;top:calc(50% + 50px);z-index:4;text-align:center;font-size:13px;font-weight:600;color:#cfd6ea;pointer-events:none;text-shadow:0 1px 6px #000}
+.opening.show{display:block}
+.opening.ok{color:#3ddc84}
+.opening.show:not(.ok)::after{content:"";display:inline-block;width:1.2em;text-align:left;animation:dots 1.2s steps(4,end) infinite;vertical-align:bottom;overflow:hidden}
+@keyframes dots{0%{content:""}25%{content:"."}50%{content:".."}75%{content:"..."}}
 .dbg{display:none;position:absolute;left:10px;right:10px;bottom:64px;z-index:4;text-align:center;direction:ltr;font:11px/1.5 ui-monospace,Menlo,monospace;color:#9aa6c4;white-space:pre-line;pointer-events:none}
 .dbg.show{display:block}
 html.embed .dbg{bottom:70px}
@@ -133,6 +138,7 @@ details .in{padding:0 10px 10px}
     <button class="bigplay" id="bigPlay" aria-label="Play"><svg viewBox="0 0 24 24"><path d="M6 3.5v17a1 1 0 0 0 1.5.86l14-8.5a1 1 0 0 0 0-1.72l-14-8.5A1 1 0 0 0 6 3.5z"/></svg></button>
     <div class="spin" id="spin"></div>
     <div class="dbg" id="dbg"></div>
+    <div class="opening" id="opening"></div>
     <div class="msg" id="msg"></div>
     <div class="ctl">
       <button class="ib" id="bPlay" aria-label="Play/Pause"><svg viewBox="0 0 24 24"><rect x="5.5" y="4" width="4.5" height="16" rx="1.4"/><rect x="14" y="4" width="4.5" height="16" rx="1.4"/></svg></button>
@@ -313,7 +319,13 @@ function updateNames(){const c=curChan();const n=c?c.name:"—";$("#pname").text
 /* ---------- player ---------- */
 const vid=$("#vid");
 function killHls(){if(hls){try{hls.destroy()}catch(e){}hls=null}}
-function showMsg(t){const m=$("#msg");if(t){m.textContent=t;m.style.display="flex";spin(false)}else m.style.display="none"}
+function setOpening(mode){   // mode: "loading" | "ready" | ""
+  const o=$("#opening");
+  if(!mode){o.className="opening";return}
+  o.className="opening show"+(mode==="ready"?" ok":"");
+  o.textContent=mode==="ready"?"✓ پەخشەکە ئامادەیە — Play بدە":"پەخشەکە دەکرێتەوە";
+}
+function showMsg(t){const m=$("#msg");if(t){m.textContent=t;m.style.display="flex";spin(false);setOpening("")}else m.style.display="none"}
 let dbgT=null;
 function spin(on){
   $("#spin").style.display=on?"block":"none";
@@ -352,10 +364,18 @@ function reasonOf(d){
   else if(/media|buffer/i.test(det))r="فۆرماتی ڤیدیۆ/دەنگ پشتگیری نەکراوە";
   return r+(det?"\n["+det+(c!==undefined?" "+c:"")+"]":"");
 }
-function attach(video,url,st,manual){
-  const px=IS_APP?"":(state.config.proxy||"").trim();   // proxy: browser only, never inside the app
-  if(px&&url)url=px+encodeURIComponent(url);
-  else if(location.protocol==="https:"&&/^http:\/\//i.test(url||""))url=url.replace(/^http:/i,"https:");
+function pmKey(u){try{return new URL(u).origin}catch(e){return u}}
+function pmGet(u){try{return (JSON.parse(localStorage.getItem("alwan_pm")||"{}"))[pmKey(u)]}catch(e){return ""}}
+function pmSet(u,v){try{const o=JSON.parse(localStorage.getItem("alwan_pm")||"{}");o[pmKey(u)]=v;localStorage.setItem("alwan_pm",JSON.stringify(o))}catch(e){}}
+function attach(video,url,st,manual,forceProxy){
+  const rawUrl=url;
+  let px=IS_APP?"":(state.config.proxy||"").trim();   // proxy: browser only, never inside the app
+  if(px&&!/[?&=]$/.test(px))px+=(px.includes("?")?"&url=":"?url=");   // accept the plain worker address too
+  // browser: direct first (no Worker cost); if the server blocks it (CORS) switch to the proxy and remember that per server
+  const mixed=location.protocol==="https:"&&/^http:\/\//i.test(url||"");
+  const useProxy=!!(px&&url&&(forceProxy||mixed||pmGet(url)==="p"));
+  if(useProxy)url=px+encodeURIComponent(url);
+  else if(mixed)url=url.replace(/^http:/i,"https:");
   st=st||(()=>{});video.removeAttribute("src");video._go=null;
   if(!url){st("none");return null}
   let h=null,started=!manual;
@@ -366,7 +386,7 @@ function attach(video,url,st,manual){
     h=new Hls({autoStartLoad:true,enableWorker:true,lowLatencyMode:false,capLevelToPlayerSize:true,startFragPrefetch:true,
       maxBufferLength:manual?8:20,maxMaxBufferLength:40,backBufferLength:20,testBandwidth:false,abrEwmaDefaultEstimate:2500000,startLevel:0,liveSyncDurationCount:3,liveMaxLatencyDurationCount:10,
       manifestLoadingTimeOut:12000,levelLoadingTimeOut:12000,fragLoadingTimeOut:30000,manifestLoadingMaxRetry:1,levelLoadingMaxRetry:2,fragLoadingMaxRetry:4});
-    dbgT0=Date.now();dbgLines=[];dbg("هەوڵی کردنەوەی لیست"+(px?" (proxy)":""));
+    dbgT0=Date.now();dbgLines=[];dbg("هەوڵی کردنەوەی لیست"+(useProxy?" (proxy)":IS_APP?"":" (ڕاستەوخۆ)"));
     try{
       const E=Hls.Events,on=(ev,fn)=>{if(ev)h.on(ev,fn)};
       on(E.MANIFEST_LOADED,(e,d)=>dbg("لیست هات · "+((d.levels||[]).length)+" کوالیتی"));
@@ -381,8 +401,14 @@ function attach(video,url,st,manual){
     h.on(Hls.Events.ERROR,(e,d)=>{
       video._why=reasonOf(d);dbg((d.details||"error")+(d.response?" "+d.response.code:"")+(d.fatal?" (کۆتایی)":""),true);
       if(!d.fatal)return;
-      if(!started){try{h.destroy()}catch(x){}video._go=null;return}   // failed while idle: tap will do a fresh full start
       const code=d.response&&d.response.code;
+      // direct request blocked (no HTTP code = CORS/network) and a proxy exists -> remember and retry through the proxy
+      if(px&&!useProxy&&!code&&/manifestLoad|levelLoad|fragLoad/.test(d.details||"")){
+        try{h.destroy()}catch(x){}
+        pmSet(rawUrl,"p");dbg("ڕاستەوخۆ ڕێگە نەدرا — proxy",true);
+        hls=attach(video,rawUrl,st,manual,true);return;
+      }
+      if(!started){try{h.destroy()}catch(x){}video._go=null;return}   // failed while idle: tap will do a fresh full start
       if(/manifestLoadError|levelLoadError/.test(d.details||"")&&(code===401||code===403||code===404)){
         try{h.destroy()}catch(x){}st("error");return;   // server clearly refuses: no point retrying
       }
@@ -434,6 +460,7 @@ function play(keepGoing,isKick){
   vid._why="";vid._go=null;vid._stopped=false;vid._idle=false;vid.removeAttribute("src");
   userStarted=!!keepGoing&&!!url;
   $("#player").classList.toggle("idle",!userStarted&&!!url);
+  setOpening(url?"loading":"");
   if(userStarted){vid.muted=false;hls=attach(vid,url,playCb,false);armWatch();guard();return}
   if(!url){playCb("none");return}
   // idle: the stream is already playing in the background, MUTED and hidden. Tap = just show + unmute.
@@ -456,13 +483,13 @@ function startPlay(){
   $("#player").classList.remove("idle");
   vid.muted=false;vid.volume=1;
   if(vid.paused)safePlay(vid);
-  if(vid.readyState<3){spin(true);guard()}      // only if data has not arrived yet
+  if(vid.readyState<3){spin(true);guard();setOpening("loading")}else setOpening("")      // only if data has not arrived yet
   armWatch();
   if(useFirebase&&Date.now()-lastFetch>20000)restGet().then(v=>applyRemote(v,true)).catch(()=>{});
 }
 $("#bigPlay").addEventListener("click",e=>{e.stopPropagation();startPlay()});
-vid.addEventListener("playing",()=>{clearTimeout(watch);clearTimeout(guardT);kicks=0;spin(false);showMsg("");syncBtns()});
-vid.addEventListener("waiting",()=>{if(currentUrl())spin(true)});
+vid.addEventListener("playing",()=>{clearTimeout(watch);clearTimeout(guardT);kicks=0;spin(false);showMsg("");syncBtns();setOpening(userStarted?"":"ready")});
+vid.addEventListener("waiting",()=>{if(currentUrl()){spin(true);setOpening("loading")}});
 vid.addEventListener("canplay",()=>spin(false));
 vid.addEventListener("pause",syncBtns);vid.addEventListener("play",syncBtns);vid.addEventListener("volumechange",syncBtns);
 const ICO_PLAY='<svg viewBox="0 0 24 24"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z"/></svg>',ICO_PAUSE='<svg viewBox="0 0 24 24"><rect x="5.5" y="4" width="4.5" height="16" rx="1.4"/><rect x="14" y="4" width="4.5" height="16" rx="1.4"/></svg>';
