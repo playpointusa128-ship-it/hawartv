@@ -408,6 +408,15 @@ function attach(video,url,st,manual,forceProxy){
         pmSet(rawUrl,"p");dbg("ڕاستەوخۆ ڕێگە نەدرا — proxy",true);
         hls=attach(video,rawUrl,st,manual,true);return;
       }
+      // 200 but the body is not a playlist (HTML / error text / usage page): show what the server really sent
+      if(/ParsingError/.test(d.details||"")&&/manifest|level/i.test(d.details||"")){
+        try{h.destroy()}catch(x){}
+        fetch(url,{cache:"no-store"}).then(r=>r.text().then(t=>{
+          const snip=t.replace(/\s+/g," ").trim().slice(0,150)||"(بەتاڵ)";
+          video._why="وەڵامی سێرڤەر لیستی m3u8 نییە ("+r.status+"):\n"+snip;dbg("وەڵام: "+snip,true);st("error");
+        })).catch(()=>{video._why="وەڵامی سێرڤەر لیستی m3u8 نییە";st("error")});
+        return;
+      }
       if(!started){try{h.destroy()}catch(x){}video._go=null;return}   // failed while idle: tap will do a fresh full start
       if(/manifestLoadError|levelLoadError/.test(d.details||"")&&(code===401||code===403||code===404)){
         try{h.destroy()}catch(x){}st("error");return;   // server clearly refuses: no point retrying
